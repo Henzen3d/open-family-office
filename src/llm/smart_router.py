@@ -114,6 +114,7 @@ class SmartRouter:
         sanitizer: Optional[PIISanitizer] = None,
         conversation_store: Optional[ConversationStore] = None,
         web_research: Optional[WebResearchService] = None,
+        action_service: Optional[Any] = None,
     ):
         self.config_manager = config_manager or ProviderConfigManager()
         self.market_feed = market_feed or MarketFeedService()
@@ -121,6 +122,7 @@ class SmartRouter:
         self.sanitizer = sanitizer or PIISanitizer()
         self.conversation_store = conversation_store or ConversationStore.get_instance()
         self.web_research = web_research or WebResearchService(sanitizer=self.sanitizer)
+        self.action_service = action_service
         self.client = UniversalLLMClient(timeout=25)
 
     def classify_intent(self, text: str) -> IntentDecision:
@@ -274,6 +276,7 @@ class SmartRouter:
         conversation_id: Optional[str] = None,
         search_mode: Optional[str] = "auto",
         enable_tools: bool = True,
+        request_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Classifies intent, sanitizes input, invokes best LLM via fallback chain with typed tool calling, and maintains conversation continuity."""
         t0 = time.time()
@@ -475,33 +478,103 @@ class SmartRouter:
                 "asd_mode": effective_asd,
             }
 
-        # Phase 7 Feature 2: Bank Balance List Update from Chat
+        # T03: Typed Speech-Act & Chat Command Execution (unified FinancialActionService)
+        is_explicit_card_request = any(
+            k in low_msg for k in ["registra essa compra", "paga pelo cartão", "paga pelo cartao", "cartão nubank pessoal"]
+        )
+        if not is_explicit_card_request:
+            from src.intelligence.chat_command_engine import (
+                ChatCommandExecutor,
+                CommandIntent,
+                SpeechAct,
+                classify_message,
+            )
+
+            cls_res = classify_message(user_message, active_entity=session.active_entity)
+            if cls_res.speech_act in (
+                SpeechAct.PROMPT_INJECTION,
+                SpeechAct.QUOTE,
+                SpeechAct.HYPOTHESIS,
+                SpeechAct.NEGATION,
+            ) or not all(it.intent == CommandIntent.QUERY for it in cls_res.items):
+                from src.controller.financial_action_service import FinancialActionService
+
+                action_svc = self.action_service or FinancialActionService()
+                cmd_exec = ChatCommandExecutor(action_svc)
+                cmd_res = cmd_exec.execute(
+                    user_message,
+                    active_entity=session.active_entity,
+                    request_id=request_id,
+                    last_event_id=getattr(session, "last_event_id", None),
+                    last_tx_id=getattr(session, "last_tx_id", None),
+                )
+                if cmd_res and cmd_res.get("handled"):
+                    if cmd_res.get("undo_event_id"):
+                        session.last_event_id = cmd_res["undo_event_id"]
+                    if cmd_res.get("last_tx_id"):
+                        session.last_tx_id = cmd_res["last_tx_id"]
+                    session.add_turn(role="user", content=user_message)
+                    session.add_turn(role="assistant", content=cmd_res["reply"])
+                    return {
+                        "reply": cmd_res["reply"],
+                        "intent": cmd_res.get("intent", "financial_ops"),
+                        "speech_act": cmd_res.get("speech_act"),
+                        "action_results": cmd_res.get("action_results", []),
+                        "undo_event_id": cmd_res.get("undo_event_id"),
+                        "clarification": cmd_res.get("clarification"),
+                        "conversation_id": session.id,
+                        "entity": session.active_entity,
+                        "period": session.active_period,
+                        "provider": "Motor de Comandos Financeiros",
+                        "model": "ChatCommandEngine-T03",
+                        "latency_ms": int((time.time() - t0) * 1000),
+                        "sanitized": True,
+                        "asd_mode": effective_asd,
+                    }
+
+        # Phase 7 Feature 2: Multi-line Bank Balance List Update from Chat (routed via FinancialActionService)
         balance_updates = parse_balance_list(user_message)
         if balance_updates and len(balance_updates) >= 1:
-            acct_mgr = AccountManager()
-            updated_accounts = []
-            for b in balance_updates:
-                adjusted = acct_mgr.adjust_balance(
-                    account_id=b["account_id"],
-                    new_balance=b["new_balance"],
-                    note="Ajuste de saldo em lote via chat",
-                    source="chat_batch_sync",
-                )
-                if adjusted:
-                    updated_accounts.append(adjusted)
+            from src.controller.financial_action_service import FinancialActionService
+            action_svc = self.action_service or FinancialActionService()
+            updated_results = []
+            for idx_b, b in enumerate(balance_updates):
+                try:
+                    res = action_svc.set_account_balance(
+                        account_id=b["account_id"],
+                        new_balance=b["new_balance"],
+                        note="Ajuste de saldo em lote via chat",
+                        origin="chat_batch_sync",
+                        request_id=f"{request_id}-batch-{idx_b}" if request_id else None,
+                    )
+                    updated_results.append(res)
+                except Exception:
+                    continue
 
-            tot_cash = sum(a.balance for a in acct_mgr.load_accounts())
-            tot_fmt = f"R$ {tot_cash:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+            if not updated_results:
+                return {
+                    "reply": "Nenhuma conta foi atualizada. Verifique o nome da instituição e o valor.",
+                    "intent": "financial_ops",
+                    "action_results": [{"status": "FAILED"}],
+                    "conversation_id": session.id,
+                    "provider": "Motor de Comandos Financeiros",
+                    "model": "BankSync-T03",
+                    "latency_ms": int((time.time() - t0) * 1000),
+                    "sanitized": True,
+                    "asd_mode": effective_asd,
+                }
+
             lines = ["Saldos bancários atualizados com sucesso no sistema:"]
-            for a in updated_accounts:
-                lines.append(f"- {a.name}: {a.to_dict()['formatted_balance']}")
-            lines.append(f"Novo saldo total consolidado: {tot_fmt}.")
-            lines.append("Trilha de auditoria registrada com segurança em data/governance/balance_adjustments.jsonl.")
+            for r in updated_results:
+                lines.append(f"- {r['account_name']}: {r['formatted_balance']}")
             return {
                 "reply": "\n".join(lines),
                 "intent": "financial_ops",
+                "action_results": updated_results,
+                "undo_event_id": updated_results[0].get("event_id"),
+                "conversation_id": session.id,
                 "provider": "Sincronizador Bancário Local",
-                "model": "BankSync-NLP",
+                "model": "BankSync-T03",
                 "latency_ms": int((time.time() - t0) * 1000),
                 "sanitized": True,
                 "asd_mode": effective_asd,
@@ -1055,13 +1128,18 @@ class SmartRouter:
                 "Para prazos acima de 90 dias, escolha LCIs ou LCAs com isenção de imposto de renda."
             )
         elif intent_decision.intent == IntentKey.FINANCIAL_OPS:
-            fallback_text = (
-                "Posição de Caixa Consolidada: R$ 47.730,00.\n"
-                "- Fix Serviços (Inter PJ): R$ 14.200,00 (Faturamento MEI: R$ 34.200,00 | Teto R$ 81.000,00).\n"
-                "- Facilita Vistorias (Caixa PJ): R$ 25.110,00 (Faturamento MEI: R$ 25.110,00 | Teto R$ 81.000,00).\n"
-                "- Household (Nubank PF): R$ 8.420,00.\n"
-                "Contas a pagar e faturas nos próximos 7 dias monitoradas e 100% em dia."
-            )
+            balances = get_account_balances()
+            tot = balances.get("formatted_total", "R$ 0,00")
+            ent_labels = {
+                "FIX_SERVICOS": "Fix Serviços",
+                "FACILITA_VISTORIAS": "Facilita Vistorias",
+                "HOUSEHOLD_OSMAR": "Household PF",
+            }
+            lines = [f"Posição de Caixa Consolidada: {tot}."]
+            for a in balances.get("accounts", []):
+                ent_lbl = ent_labels.get(a.get("entity_code", ""), a.get("entity_code", ""))
+                lines.append(f"- {ent_lbl} ({a['name']}): {a.get('formatted_balance', 'R$ 0,00')}")
+            fallback_text = "\n".join(lines)
         else:
             fallback_text = (
                 "Assistente OpenFamilyOffice ativo. "

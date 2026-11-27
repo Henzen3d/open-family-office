@@ -30,6 +30,20 @@ export interface ClarificationQuestion {
   selectedOption?: string;
 }
 
+export interface ActionResultItem {
+  status: string;
+  action_status?: string;
+  event_id?: string;
+  transaction_id?: string;
+  account_id?: string;
+  account_name?: string;
+  entity_code?: string;
+  formatted_balance?: string;
+  formatted_amount?: string;
+  undoable?: boolean;
+  message?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
@@ -43,6 +57,10 @@ export interface ChatMessage {
   artifact?: any;
   clarification?: ClarificationQuestion;
   suggestions?: string[];
+  actionResults?: ActionResultItem[];
+  undoEventId?: string;
+  undone?: boolean;
+  entityScope?: string;
   isStreaming?: boolean;
   progressStep?: string;
   isError?: boolean;

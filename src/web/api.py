@@ -28,6 +28,7 @@ from src.web.routers import (
     vault_router,
     portfolio_router,
     reports_router,
+    wealth_advisor_router,
 )
 
 # Application Initialization
@@ -115,5 +116,6 @@ app.include_router(cross_border_router)
 app.include_router(vault_router)
 app.include_router(portfolio_router)
 app.include_router(reports_router)
+app.include_router(wealth_advisor_router)
 
 __all__ = ["app", "DATA_DIR", "REPORTS_DIR", "sanitizer"]

@@ -10,6 +10,7 @@ from src.web.routers.cross_border_router import router as cross_border_router
 from src.web.routers.vault_router import router as vault_router
 from src.web.routers.portfolio_router import router as portfolio_router
 from src.web.routers.reports_router import router as reports_router
+from src.web.routers.wealth_advisor_router import router as wealth_advisor_router
 
 __all__ = [
     "chat_router",
@@ -23,5 +24,6 @@ __all__ = [
     "vault_router",
     "portfolio_router",
     "reports_router",
+    "wealth_advisor_router",
 ]
 

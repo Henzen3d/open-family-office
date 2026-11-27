@@ -406,15 +406,35 @@ async def create_or_update_account(payload: BankAccountPayload):
 @router.post("/accounts/adjust-balance")
 async def adjust_account_balance(payload: BalanceAdjustmentPayload):
     """Directly sets and corrects the balance of an account without requiring past receipts."""
+    from src.web.deps import get_financial_action_service
+    from src.controller.financial_action_service import FinancialActionError
+
     mgr = get_account_manager()
+    acct = mgr.get_account(payload.account_id)
+    if not acct:
+        raise HTTPException(status_code=404, detail=f"Conta bancária '{payload.account_id}' não encontrada.")
+
+    svc = get_financial_action_service()
+    try:
+        svc.set_account_balance(
+            account_id=payload.account_id,
+            entity_code=acct.entity_code,
+            new_balance=payload.new_balance,
+            currency=getattr(acct, "currency", "BRL"),
+            note=payload.note,
+            origin=payload.source or "manual_ui",
+            actor="user",
+            allow_create_personal=False,
+        )
+    except FinancialActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
     adjusted = mgr.adjust_balance(
         account_id=payload.account_id,
         new_balance=payload.new_balance,
         note=payload.note,
         source=payload.source,
     )
-    if not adjusted:
-        raise HTTPException(status_code=404, detail=f"Conta bancária '{payload.account_id}' não encontrada.")
     return {"status": "success", "account": adjusted.to_dict(), "balances": mgr.get_consolidated_balances()}
 
 

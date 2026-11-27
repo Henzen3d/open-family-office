@@ -42,6 +42,7 @@ interface AssistantDrawerProps {
   handleCorrectReceipt: (ref: string, value: string, msgId: string) => Promise<void>;
   handleConfirmCard: (card: ConfirmationCardData, msgId: string) => Promise<void>;
   handleDiscardCard: (msgId: string) => void;
+  handleUndoAction?: (eventId: string, msgId: string) => Promise<void>;
   handleSendMessage: (customText?: string) => Promise<void>;
   handleStopGeneration?: () => void;
   selectedEntityChat: string;
@@ -70,6 +71,7 @@ export default function AssistantDrawer({
   handleCorrectReceipt,
   handleConfirmCard,
   handleDiscardCard,
+  handleUndoAction,
   handleSendMessage,
   handleStopGeneration,
   selectedEntityChat,
@@ -105,10 +107,11 @@ export default function AssistantDrawer({
 
   // Entity label helper
   const getEntityDisplayName = (code: string) => {
+    if (!code) return 'Neutro (Consolidado)';
     if (code.includes('fix') || code === 'FIX_SERVICOS' || code === 'inter_cnpj') return 'Fix Serviços MEI (Osmar)';
     if (code.includes('facilita') || code === 'FACILITA_VISTORIAS' || code === 'caixa_pj') return 'Facilita Vistorias MEI (Vera)';
     if (code.includes('pf') || code === 'HOUSEHOLD_OSMAR' || code === 'nubank_pf') return 'Família PF (Nubank UV)';
-    return 'Consolidado Familiar';
+    return 'Neutro (Consolidado)';
   };
 
   return (
@@ -230,6 +233,18 @@ export default function AssistantDrawer({
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
+              onClick={() => setSelectedEntityChat('')}
+              className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition ${
+                !selectedEntityChat
+                  ? 'bg-slate-200 dark:bg-white/15 text-slate-900 dark:text-white border border-slate-300 dark:border-white/20'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
+              }`}
+            >
+              Neutro
+            </button>
+            <button
+              type="button"
               onClick={() => setSelectedEntityChat('inter_cnpj')}
               className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition ${
                 selectedEntityChat === 'inter_cnpj'
@@ -324,6 +339,30 @@ export default function AssistantDrawer({
                       <p className="whitespace-pre-wrap leading-[1.6] text-[15px] text-white">
                         {msg.text}
                       </p>
+                    )}
+
+                    {/* T04 Action Results + Undo Bar */}
+                    {msg.sender === 'assistant' && !msg.isStreaming && msg.undoEventId && (
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="mt-2.5 flex flex-wrap items-center gap-2 text-xs"
+                      >
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {msg.undone ? 'Registro desfeito' : 'Salvo localmente'}
+                        </span>
+                        {!msg.undone && handleUndoAction && (
+                          <button
+                            type="button"
+                            onClick={() => handleUndoAction(msg.undoEventId!, msg.id)}
+                            aria-label="Desfazer lançamento"
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#121724] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 font-semibold transition cursor-pointer"
+                          >
+                            Desfazer
+                          </button>
+                        )}
+                      </div>
                     )}
 
                     {/* Clarification Questions (interactive buttons) */}

@@ -94,7 +94,13 @@ class ChatMessageRequest(BaseModel):
     stream: bool = Field(default=True, description="Whether to stream via SSE")
     asd_mode: Optional[str] = Field(default=None, description="Optional ASD mode: 'natural', 'none', 'asd_80', 'asd_strict'")
     conversation_id: Optional[str] = Field(default=None, description="Conversation session ID for continuity (T04)")
+    request_id: Optional[str] = Field(default=None, description="Client idempotency key for safe retries (T03)")
     search_mode: Optional[str] = Field(default="auto", description="Web search mode: 'auto', 'web', 'local'")
+
+
+class UndoActionRequest(BaseModel):
+    event_id: str
+    request_id: Optional[str] = None
 
 
 class SimulateRequest(BaseModel):
@@ -179,11 +185,13 @@ async def simulate_artifact_endpoint(request: SimulateRequest):
 class ConfirmCardRequest(BaseModel):
     card_id: str
     amount: float
-    date: str
+    date: Optional[str] = None
     counterparty: str
     category: str
     entity_code: str
     account_name: str
+    account_id: Optional[str] = None
+    currency: str = "BRL"
     notes: Optional[str] = None
     corrects_receipt: Optional[str] = Field(default=None, description="Receipt id or image filename stem being corrected by this confirmation")
     card_type: Optional[str] = Field(default=None, description="Card type: EXPENSE_CONFIRMATION, REVENUE_CONFIRMATION or CORRECTION_CONFIRMATION")
@@ -205,6 +213,7 @@ async def chat_endpoint(request: ChatMessageRequest):
         asd_mode=configured_asd,
         conversation_id=request.conversation_id,
         search_mode=request.search_mode,
+        request_id=request.request_id,
     )
 
     clean_reply, artifact = _extract_interactive_artifact(result["reply"], request.message)
@@ -218,10 +227,13 @@ async def chat_endpoint(request: ChatMessageRequest):
                 event_id += 1
                 chunk = " ".join(words[i : i + 4]) + " "
                 yield f"id: {event_id}\ndata: {json.dumps({'type': 'chunk', 'text': chunk}, ensure_ascii=False)}\n\n"
+            if result.get("clarification"):
+                event_id += 1
+                yield f"id: {event_id}\ndata: {json.dumps({'type': 'clarification', **result['clarification']}, ensure_ascii=False)}\n\n"
             if artifact:
                 event_id += 1
                 yield f"id: {event_id}\ndata: {json.dumps({'type': 'artifact', 'artifact': artifact}, ensure_ascii=False)}\n\n"
-            yield f"id: {event_id + 1}\ndata: {json.dumps({'type': 'done', 'conversation_id': result.get('conversation_id'), 'entity': result.get('entity'), 'period': result.get('period'), 'sources': result.get('sources', []), 'provider': result.get('provider'), 'model': result.get('model'), 'latency_ms': result.get('latency_ms'), 'confirmation_card': result.get('confirmation_card'), 'artifact': artifact, 'asd_mode': result.get('asd_mode'), 'status': 'completed'}, ensure_ascii=False)}\n\n"
+            yield f"id: {event_id + 1}\ndata: {json.dumps({'type': 'done', 'conversation_id': result.get('conversation_id'), 'entity': result.get('entity'), 'period': result.get('period'), 'sources': result.get('sources', []), 'provider': result.get('provider'), 'model': result.get('model'), 'latency_ms': result.get('latency_ms'), 'confirmation_card': result.get('confirmation_card'), 'action_results': result.get('action_results', []), 'undo_event_id': result.get('undo_event_id'), 'speech_act': result.get('speech_act'), 'artifact': artifact, 'asd_mode': result.get('asd_mode'), 'status': 'completed'}, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(
             stream_generator(),
@@ -244,11 +256,29 @@ async def chat_endpoint(request: ChatMessageRequest):
         "model": result.get("model"),
         "latency_ms": result.get("latency_ms"),
         "intent": result.get("intent"),
+        "speech_act": result.get("speech_act"),
+        "action_results": result.get("action_results", []),
+        "undo_event_id": result.get("undo_event_id"),
+        "clarification": result.get("clarification"),
         "confirmation_card": result.get("confirmation_card"),
         "artifact": artifact,
         "sanitized": True,
         "asd_mode": result.get("asd_mode"),
     }
+
+
+@router.post("/api/chat/undo")
+@router.post("/chat/undo")
+async def undo_chat_action(request: UndoActionRequest):
+    """Reverts a reversible chat financial action by event_id (T03/T04)."""
+    from src.web.deps import get_financial_action_service
+    from src.controller.financial_action_service import FinancialActionError
+
+    svc = get_financial_action_service()
+    try:
+        return svc.undo_event(event_id=request.event_id, actor="user", request_id=request.request_id)
+    except FinancialActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @router.post("/api/ledger/confirm-card")
@@ -316,12 +346,17 @@ async def confirm_ledger_card(request: ConfirmCardRequest):
         }
 
     tx_id = f"TX-CARD-{request.card_id}"
-    try:
-        tx_date = datetime.strptime(request.date, "%Y-%m-%d").date()
-    except ValueError:
-        tx_date = datetime.now().date()
+    from src.core.clock import today_sp
+    if not request.date or not request.date.strip():
+        tx_date = today_sp()
+    else:
+        try:
+            tx_date = datetime.strptime(request.date.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Data inválida '{request.date}'. Use o formato YYYY-MM-DD.")
 
     is_rev = request.is_revenue if request.is_revenue is not None else (request.card_type == "REVENUE_CONFIRMATION")
+    currency = (request.currency or "BRL").upper()
 
     signed_amount = Decimal(str(abs(request.amount))) if is_rev else Decimal(str(-abs(request.amount)))
     raw_desc = (
@@ -335,13 +370,39 @@ async def confirm_ledger_card(request: ConfirmCardRequest):
         else f"Compra {request.counterparty} ({request.category})"
     )
 
+    from src.web.deps import get_financial_action_service
+    from src.controller.financial_action_service import FinancialActionError
+
+    action_svc = get_financial_action_service()
+    try:
+        action_res = action_svc.record_transaction(
+            entity_code=request.entity_code,
+            account_id=request.account_id,
+            account_name=request.account_name,
+            tx_date=tx_date.isoformat(),
+            amount=signed_amount,
+            currency=currency,
+            clean_description=clean_desc,
+            raw_description=raw_desc,
+            category_code=request.category,
+            counterparty=request.counterparty,
+            reconciliation_status="CONFIRMED",
+            notes=request.notes or f"Lançamento aprovado no card {request.card_id}",
+            tx_id=tx_id,
+            origin="chat_card",
+            actor="user",
+            request_id=f"card:{request.card_id}",
+        )
+    except FinancialActionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
     new_tx = Transaction(
         id=tx_id,
-        entity_code=request.entity_code,
-        account_name=request.account_name,
+        entity_code=action_res["transaction"]["entity_code"],
+        account_name=action_res["transaction"]["account_name"],
         date=tx_date,
         amount=signed_amount,
-        currency="BRL",
+        currency=currency,
         raw_description=raw_desc,
         clean_description=clean_desc,
         category_code=request.category,

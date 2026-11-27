@@ -50,7 +50,7 @@ export default function StitchExecutiveDashboard() {
       setSelectedEntityChat('nubank_pf');
     } else {
       setLedgerFilter('all');
-      setSelectedEntityChat('inter_cnpj');
+      setSelectedEntityChat('');
     }
   };
 
@@ -103,7 +103,8 @@ export default function StitchExecutiveDashboard() {
     },
   ]);
   const [chatInput, setChatInput] = useState('');
-  const [selectedEntityChat, setSelectedEntityChat] = useState('inter_cnpj');
+  const [selectedEntityChat, setSelectedEntityChat] = useState('');
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
   const [chatAsdMode, setChatAsdMode] = useState<'none' | 'asd_80' | 'asd_strict'>('none'); // Default to Natural tone
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
@@ -365,8 +366,24 @@ export default function StitchExecutiveDashboard() {
 
       if (res.ok) {
         const data = await res.json();
+        if (data.status === 'RECEIPT_NOT_FOUND' || data.status === 'FAILED') {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `err-${Date.now()}`,
+              sender: 'assistant',
+              text: data.message || 'Não foi possível confirmar o lançamento: registro de origem não encontrado.',
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              isError: true,
+            },
+          ]);
+          return;
+        }
         if (data.transaction) {
-          setLedgerTransactions((prev) => [data.transaction, ...prev]);
+          setLedgerTransactions((prev) => {
+            const exists = prev.some((t) => t.id === data.transaction.id);
+            return exists ? prev : [data.transaction, ...prev];
+          });
         }
         setMessages((prev) =>
           prev.map((m) =>
@@ -375,6 +392,20 @@ export default function StitchExecutiveDashboard() {
               : m
           )
         );
+        fetchAccounts();
+        loadTransactions();
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            sender: 'assistant',
+            text: errData.detail || `Erro ao confirmar lançamento (HTTP ${res.status}).`,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            isError: true,
+          },
+        ]);
       }
     } catch (e) {
       console.error('Failed to confirm expense card:', e);
@@ -433,6 +464,28 @@ export default function StitchExecutiveDashboard() {
       console.error('Failed to correct receipt:', e);
     }
     setCorrectionDraft(null);
+  };
+
+  // Undo a reversible chat action by event_id (T04)
+  const handleUndoAction = async (eventId: string, msgId: string) => {
+    try {
+      const res = await fetch('/api/py/chat/undo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_id: eventId }),
+      });
+      if (res.ok) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId ? { ...m, undone: true } : m
+          )
+        );
+        fetchAccounts();
+        loadTransactions();
+      }
+    } catch (e) {
+      console.error('Failed to undo action:', e);
+    }
   };
 
   // Stop active SSE streaming
@@ -524,12 +577,15 @@ export default function StitchExecutiveDashboard() {
     abortControllerRef.current = controller;
 
     try {
+      const reqId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const res = await fetch('/api/py/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text,
-          context_entity: selectedEntityChat,
+          context_entity: selectedEntityChat || undefined,
+          conversation_id: conversationId || undefined,
+          request_id: reqId,
           stream: true,
           asd_mode: chatAsdMode,
         }),
@@ -562,7 +618,9 @@ export default function StitchExecutiveDashboard() {
                 if (!dataStr) continue;
                 try {
                   const evt = JSON.parse(dataStr);
-                  if (evt.type === 'chunk' && evt.text) {
+                  if (evt.type === 'start' && evt.conversation_id) {
+                    setConversationId(evt.conversation_id);
+                  } else if (evt.type === 'chunk' && evt.text) {
                     accumulatedText += evt.text;
                     setMessages((prev) =>
                       prev.map((m) =>
@@ -585,11 +643,19 @@ export default function StitchExecutiveDashboard() {
                     setMessages((prev) =>
                       prev.map((m) =>
                         m.id === assistantMsgId
-                          ? { ...m, clarification: { question: evt.question, options: evt.options } }
+                          ? { ...m, clarification: { question: evt.question, options: evt.options || [] } }
                           : m
                       )
                     );
                   } else if (evt.type === 'done') {
+                    if (evt.conversation_id) setConversationId(evt.conversation_id);
+                    const hasMutation = Array.isArray(evt.action_results) && evt.action_results.some(
+                      (r: any) => r.status === 'SAVED' || r.status === 'CORRECTED' || r.action_status === 'ALREADY_APPLIED'
+                    );
+                    if (hasMutation) {
+                      fetchAccounts();
+                      loadTransactions();
+                    }
                     setMessages((prev) =>
                       prev.map((m) =>
                         m.id === assistantMsgId
@@ -601,6 +667,9 @@ export default function StitchExecutiveDashboard() {
                               provider: evt.provider,
                               latencyMs: evt.latency_ms,
                               confirmationCard: evt.confirmation_card,
+                              actionResults: evt.action_results,
+                              undoEventId: evt.undo_event_id,
+                              entityScope: evt.entity,
                               artifact: evt.artifact || m.artifact,
                               suggestions: evt.suggestions || [
                                 'Ver no Livro Razão',
@@ -914,6 +983,7 @@ export default function StitchExecutiveDashboard() {
         handleCorrectReceipt={handleCorrectReceipt}
         handleConfirmCard={handleConfirmCard}
         handleDiscardCard={handleDiscardCard}
+        handleUndoAction={handleUndoAction}
         handleSendMessage={handleSendMessage}
         handleStopGeneration={handleStopGeneration}
         selectedEntityChat={selectedEntityChat}

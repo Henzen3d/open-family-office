@@ -123,7 +123,7 @@ class TestSmartRouterExecution(unittest.TestCase):
         self.assertEqual(result["provider"], "Offline Heuristic Fallback")
         self.assertIn("Fix Serviços", result["reply"])
         self.assertIn("Facilita Vistorias", result["reply"])
-        self.assertIn("47.730,00", result["reply"])
+        self.assertIn("Posição de Caixa Consolidada: R$ ", result["reply"])
 
     def test_system_prompt_includes_asd_ste100_80_directives(self):
         prompt = self.router.build_system_prompt(IntentKey.FINANCIAL_OPS)

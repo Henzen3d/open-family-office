@@ -107,6 +107,31 @@ def get_config_manager() -> ProviderConfigManager:
     return ProviderConfigManager(config_path="config/providers.json")
 
 
+def get_database_manager():
+    """Returns a DatabaseManager bound to the active DATA_DIR."""
+    from src.database.db import DatabaseManager
+    return DatabaseManager(get_data_dir() / "openfamilyoffice.db")
+
+
+def get_financial_action_service():
+    """Returns the authoritative FinancialActionService for the active DATA_DIR."""
+    from src.controller.financial_action_service import FinancialActionService
+    from src.database.migration_from_csv import CsvToSqliteMigrator
+
+    data_dir = get_data_dir()
+    db = get_database_manager()
+    # Ensure initial flat-file data is available in SQLite if DB is fresh
+    acct_count = db.fetchone("SELECT COUNT(*) AS cnt FROM accounts")
+    if acct_count and int(acct_count["cnt"]) == 0:
+        has_flat = (data_dir / "accounts.json").exists() or (data_dir / "ledger" / "transactions.csv").exists()
+        if has_flat:
+            try:
+                CsvToSqliteMigrator(data_dir=data_dir, db_manager=db).run_migration(force=False)
+            except Exception:
+                pass
+    return FinancialActionService(db=db, data_dir=data_dir)
+
+
 def get_account_manager() -> AccountManager:
     return AccountManager(str(get_data_dir()))
 
@@ -134,11 +159,13 @@ def get_smart_router() -> SmartRouter:
     cfg_mgr = get_config_manager()
     market_svc = get_market_service()
     ledger_mgr = get_ledger_manager()
+    action_svc = get_financial_action_service()
     return SmartRouter(
         config_manager=cfg_mgr,
         market_feed=market_svc,
         ledger_manager=ledger_mgr,
         sanitizer=sanitizer,
+        action_service=action_svc,
     )
 
 

@@ -68,22 +68,33 @@ class CsvToSqliteMigrator:
         }
 
         with self.db.transaction() as conn:
-            # 1. Accounts
+            # 1. Accounts (preserve SQLite records already created or updated since initial migration)
             if accounts_json.exists():
                 with open(accounts_json, "r", encoding="utf-8") as f:
                     accounts_data = json.load(f)
                 for acc in accounts_data:
+                    acc_id = acc.get("id")
+                    existing_acc = conn.execute(
+                        "SELECT id, version, balance_source FROM accounts WHERE id = ?",
+                        (acc_id,),
+                    ).fetchone()
+                    if existing_acc and (int(existing_acc["version"]) > 1 or existing_acc["balance_source"] not in ("migrated", "manual")):
+                        # Preserve newer SQLite edits made after initial migration
+                        stats["accounts_migrated"] += 1
+                        continue
                     balance_val = Decimal(str(acc.get("balance", 0.0)))
                     balance_cents = int(round(balance_val * 100))
+                    now_iso = datetime.now(timezone.utc).isoformat()
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO accounts (
+                        INSERT OR IGNORE INTO accounts (
                             id, name, bank_name, entity_code, holder, purpose, currency,
-                            balance_cents, account_type, color, active, last_adjusted_at, notes, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            balance_cents, account_type, color, active, last_adjusted_at,
+                            observed_at, balance_source, version, notes, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'migrated', 1, ?, ?, ?)
                         """,
                         (
-                            acc.get("id"),
+                            acc_id,
                             acc.get("name"),
                             acc.get("bank_name", acc.get("name")),
                             acc.get("entity_code", "HOUSEHOLD_OSMAR"),
@@ -95,13 +106,15 @@ class CsvToSqliteMigrator:
                             acc.get("color", "indigo"),
                             1 if acc.get("active", True) else 0,
                             acc.get("last_adjusted_at"),
+                            (acc.get("last_adjusted_at") or now_iso)[:10],
                             acc.get("notes"),
-                            datetime.now(timezone.utc).isoformat(),
+                            now_iso,
+                            now_iso,
                         ),
                     )
                     stats["accounts_migrated"] += 1
 
-            # 2. Transactions
+            # 2. Transactions (INSERT OR IGNORE preserves records modified in SQLite)
             if transactions_csv.exists():
                 with open(transactions_csv, "r", encoding="utf-8") as f:
                     reader = csv.DictReader(f)
@@ -112,19 +125,26 @@ class CsvToSqliteMigrator:
                         stats["csv_amount_sum"] += raw_amt
 
                         is_tx_bool = 1 if row.get("is_transfer", "").lower() in ("true", "1") else 0
+                        acct_name = row.get("account_name", "")
+                        acct_row = conn.execute(
+                            "SELECT id FROM accounts WHERE name = ? OR id = ? LIMIT 1",
+                            (acct_name, acct_name),
+                        ).fetchone()
+                        acct_id = acct_row["id"] if acct_row else None
 
                         conn.execute(
                             """
-                            INSERT OR REPLACE INTO transactions (
-                                id, entity_code, account_name, date, amount_cents, currency,
+                            INSERT OR IGNORE INTO transactions (
+                                id, entity_code, account_id, account_name, date, amount_cents, currency,
                                 raw_description, clean_description, category_code, counterparty,
-                                is_transfer, transfer_pair_id, reconciliation_status, notes, created_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                is_transfer, transfer_pair_id, reconciliation_status, source, notes, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'migrated', ?, ?)
                             """,
                             (
                                 row.get("id"),
                                 row.get("entity_code"),
-                                row.get("account_name"),
+                                acct_id,
+                                acct_name,
                                 row.get("date"),
                                 amt_cents,
                                 row.get("currency", "BRL"),
@@ -206,12 +226,11 @@ class CsvToSqliteMigrator:
                         )
                         stats["receipt_items_migrated"] += 1
 
-            # Validate control sum in SQLite
-            cur = conn.execute("SELECT SUM(amount_cents) FROM transactions")
+            # Validate control sum in SQLite for migrated transactions (preserving newer SQLite-only rows)
+            cur = conn.execute("SELECT SUM(amount_cents) FROM transactions WHERE source = 'migrated'")
             db_cents_sum = cur.fetchone()[0] or 0
             stats["db_amount_sum"] = Decimal(db_cents_sum) / Decimal(100)
 
-            # Check precision
             discrepancy = abs(stats["csv_amount_sum"] - stats["db_amount_sum"])
             if discrepancy > Decimal("0.0001"):
                 raise ValueError(
@@ -242,6 +261,26 @@ class CsvToSqliteMigrator:
                 "db_amount_sum": float(stats["db_amount_sum"]),
             },
             "checksum": combined_hash,
+        }
+
+    def verify_migration(self) -> Dict[str, Any]:
+        """Verifies counts, entity/currency sums, and link integrity between flat files and SQLite."""
+        accounts_by_entity = self.db.fetchall(
+            "SELECT entity_code, currency, COUNT(*) AS cnt, SUM(balance_cents) AS sum_cents "
+            "FROM accounts WHERE active = 1 GROUP BY entity_code, currency"
+        )
+        tx_by_entity = self.db.fetchall(
+            "SELECT entity_code, currency, COUNT(*) AS cnt, SUM(amount_cents) AS sum_cents "
+            "FROM transactions GROUP BY entity_code, currency"
+        )
+        orphan_receipts = self.db.fetchone(
+            "SELECT COUNT(*) AS cnt FROM receipts r WHERE r.matched_transaction_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = r.matched_transaction_id)"
+        )
+        return {
+            "accounts_by_entity": accounts_by_entity,
+            "transactions_by_entity": tx_by_entity,
+            "orphan_matched_receipts": orphan_receipts["cnt"] if orphan_receipts else 0,
         }
 
 

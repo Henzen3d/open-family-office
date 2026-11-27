@@ -46,8 +46,38 @@ class DatabaseManager:
             with open(schema_path, "r", encoding="utf-8") as f:
                 schema_sql = f.read()
             conn.executescript(schema_sql)
+            self._ensure_v2_columns(conn)
         finally:
             conn.close()
+
+    def _ensure_v2_columns(self, conn: sqlite3.Connection) -> None:
+        """Non-destructive column upgrades for existing SQLite databases."""
+        upgrades = {
+            "accounts": [
+                ("observed_at", "TEXT"),
+                ("balance_source", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("created_at", "TEXT"),
+            ],
+            "transactions": [
+                ("account_id", "TEXT"),
+                ("source", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("statement_coverage_key", "TEXT"),
+                ("reversed_by_tx_id", "TEXT"),
+                ("reverses_tx_id", "TEXT"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("updated_at", "TEXT"),
+            ],
+        }
+        for table, cols in upgrades.items():
+            existing_cols = {
+                row["name"]
+                for row in conn.execute(f"PRAGMA table_info({table});").fetchall()
+            }
+            for col_name, col_def in cols:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_transactions_account_id ON transactions(account_id);")
 
     @contextlib.contextmanager
     def transaction(self) -> Generator[sqlite3.Connection, None, None]:

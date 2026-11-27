@@ -22,6 +22,7 @@ class BankAccount:
     holder: str
     purpose: str
     balance: float
+    currency: str = "BRL"
     account_type: str = "CHECKING"
     color: str = "indigo"
     active: bool = True
@@ -30,7 +31,10 @@ class BankAccount:
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
-        d["formatted_balance"] = f"R$ {self.balance:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        formatted = f"{abs(self.balance):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        sign = "-" if self.balance < 0 else ""
+        sym = "US$ " if self.currency == "USD" else ("€ " if self.currency == "EUR" else "R$ ")
+        d["formatted_balance"] = f"{sign}{sym}{formatted}"
         return d
 
 
@@ -79,8 +83,10 @@ class AccountManager:
 
     def __init__(self, data_dir: Optional[str] = None):
         base = Path(data_dir) if data_dir else (Path("data") if Path("data").exists() else Path("config"))
+        self.base_dir = base
         self.accounts_file = base / "accounts.json"
         self.audit_file = base / "governance" / "balance_adjustments.jsonl"
+        self._db_path = base / "openfamilyoffice.db"
         self._ensure_storage()
 
     def _ensure_storage(self):
@@ -108,6 +114,7 @@ class AccountManager:
                             holder=item.get("holder", "Osmar & Vera"),
                             purpose=item.get("purpose", "Conta Geral"),
                             balance=float(item.get("balance", 0.0)),
+                            currency=item.get("currency", "BRL"),
                             account_type=item.get("account_type", "CHECKING"),
                             color=item.get("color", "indigo"),
                             active=item.get("active", True),
