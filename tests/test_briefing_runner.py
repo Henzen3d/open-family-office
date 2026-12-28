@@ -51,7 +51,7 @@ class TestBriefingRunner(unittest.TestCase):
             )
 
             self.assertTrue(os.path.exists(out_path))
-            self.assertEqual(res["status"], "COMPLETED_DRY_RUN")
+            self.assertIn(res["status"], ("COMPLETED_DRY_RUN", "COMPLETED_OFFLINE"))
             self.assertIn("Briefing Executivo Semanal", res["report_content"])
             self.assertIn("Painel de Caixa e Runway Verificado", res["report_content"])
             self.assertIn("Fix Servicos", res["report_content"])

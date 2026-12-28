@@ -52,6 +52,7 @@ def test_database_manager_wal_and_transaction():
         assert row2 is None
 
 
+@pytest.mark.skipif(not Path("data/transactions.csv").exists(), reason="Requires local private data/ directory")
 def test_csv_to_sqlite_migration_integrity():
     """Verifies that the live migration runs without data loss and maintains identical sums."""
     with tempfile.TemporaryDirectory() as tmp_dir:

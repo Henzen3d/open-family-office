@@ -7,9 +7,9 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="docs/EGM_DEVELOPMENT_SPEC.md"><img src="https://img.shields.io/badge/architecture-EGM%20Spec--Driven-orange.svg" alt="EGM Spec-Driven"></a>
-  <a href="ROADMAP.md"><img src="https://img.shields.io/badge/status-Architecture%20%26%20Design-green.svg" alt="Status: Architecture & Design"></a>
-  <a href="#"><img src="https://img.shields.io/badge/python-3.12+-blue.svg" alt="Python 3.12+"></a>
-  <a href="#"><img src="https://img.shields.io/badge/privacy-LGPD%20%2F%20GDPR%20Ready-purple.svg" alt="LGPD / GDPR Ready"></a>
+  <a href="ROADMAP.md"><img src="https://img.shields.io/badge/status-Active%20Development-green.svg" alt="Status: Active Development"></a>
+  <a href="requirements.txt"><img src="https://img.shields.io/badge/python-3.12+-blue.svg" alt="Python 3.12+"></a>
+  <a href="#7-local-first-privacy-lgpd--gdpr-compliant"><img src="https://img.shields.io/badge/privacy-LGPD%20%2F%20GDPR%20Ready-purple.svg" alt="LGPD / GDPR Ready"></a>
 </p>
 
 <p align="center">
