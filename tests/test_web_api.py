@@ -47,7 +47,7 @@ def test_market_chart_endpoint(client):
     assert len(data["points"]) > 0
 
 
-@pytest.mark.skipif(not Path("data/transactions.csv").exists(), reason="Requires local private data/ directory")
+@pytest.mark.skipif(not Path("data/openfamilyoffice.db").exists(), reason="Requires local private data/ directory")
 def test_statements_summary_and_transactions(client):
     res_summary = client.get("/api/statements/summary")
     assert res_summary.status_code == 200

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from src.web.api import app
 
 pytestmark = pytest.mark.skipif(
-    not Path("data/transactions.csv").exists(),
+    not Path("data/openfamilyoffice.db").exists(),
     reason="Requires local private data/ directory",
 )
 
